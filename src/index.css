@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Be Vietnam Pro", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans", "Be Vietnam Pro", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button, [role="button"] {
+    cursor: pointer;
+  }
+}
+
+/* Smooth broadcast-grade compositor-only motion */
+@keyframes stageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes stageZoomSlow {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes pulseRing {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes barSweep {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes slideUpStagger {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-stage-in {
+  animation: stageFadeIn 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ken-burns {
+  animation: stageZoomSlow 18s ease-out both;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 3.8s ease-in-out infinite;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-slide-up-1 {
+  animation: slideUpStagger 420ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+.animate-slide-up-2 {
+  animation: slideUpStagger 420ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+.animate-slide-up-3 {
+  animation: slideUpStagger 420ms cubic-bezier(0.16, 1, 0.3, 1) 280ms both;
+}
+.animate-slide-up-4 {
+  animation: slideUpStagger 420ms cubic-bezier(0.16, 1, 0.3, 1) 380ms both;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Fullscreen 16:9 presentation crispness */
+.clip-stage-wrapper:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background: #040d21;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clip-stage-wrapper:fullscreen .clip-stage-canvas {
+  width: 100%;
+  max-width: calc(100vh * 16 / 9);
+  max-height: 100vh;
+  border-radius: 0;
+  border: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-stage-in,
+  .animate-ken-burns,
+  .animate-float-gentle,
+  .animate-pulse-ring,
+  .animate-slide-up-1,
+  .animate-slide-up-2,
+  .animate-slide-up-3,
+  .animate-slide-up-4 {
+    animation: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}

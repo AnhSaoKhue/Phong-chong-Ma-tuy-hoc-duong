@@ -1,0 +1,6 @@
+{
+  "name": "THCS Tân Dĩnh — Hiểu đúng, Nói không, Báo ngay",
+  "description": "Clip tuyên truyền phòng, chống ma túy 16:9 dài 10–15 phút dành cho học sinh Trường THCS Tân Dĩnh, xã Tân Dĩnh, thành phố Bắc Ninh (theo Công văn 4350/SGDĐT-GDCT&HSSV ngày 24/12/2026). Tích hợp trình chiếu hoạt họa, giọng đọc 2 MC, tạo video AI 16:9 và bộ 3 đề kiểm tra kiến thức.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
