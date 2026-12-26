@@ -226,9 +226,18 @@ export default function App() {
           <span>
             {settings.schoolName} · {settings.communeCity} · Năm học 2026–2027
           </span>
-          <span className="font-semibold text-[#0B57D0]">
-            Hiểu đúng — Nói không — Báo ngay · Tổng đài 111 · 113 · 115
-          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-semibold text-[#0B57D0]">
+              Hiểu đúng — Nói không — Báo ngay · Tổng đài 111 · 113 · 115
+            </span>
+            <a
+              href="/thcs-tan-dinh-source-full.zip"
+              download="thcs-tan-dinh-source-full.zip"
+              className="font-semibold text-slate-600 hover:text-[#0B57D0] underline underline-offset-2 whitespace-nowrap shrink-0"
+            >
+              Tải mã nguồn (.ZIP)
+            </a>
+          </div>
         </div>
       </footer>
     </div>
