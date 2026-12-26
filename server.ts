@@ -329,7 +329,87 @@ app.post("/api/video/generate", async (req, res) => {
   }
 });
 
-// Synthesize natural Vietnamese MC voiceover (single or dual-speaker screenplay) via gemini-3.8-flash-tts
+// Clean punctuation and expand all abbreviations so TTS always reads full Vietnamese words
+// (e.g., "Trường THCS Tân Dĩnh" -> "Trường trung học cơ sở Tân Dĩnh")
+function sanitizeNarrationText(raw: string): string {
+  return raw
+    .replace(/Trường\s+THCS\s+Tân\s+Dĩnh/gi, "Trường trung học cơ sở Tân Dĩnh")
+    .replace(/\bTHCS\b/gi, "trung học cơ sở")
+    .replace(/\bTHPT\b/gi, "trung học phổ thông")
+    .replace(/\bTP\.\s*/gi, "thành phố ")
+    .replace(/\bUBND\b/gi, "Ủy ban nhân dân")
+    .replace(/\bSGDĐT\b/gi, "Sở Giáo dục và Đào tạo")
+    .replace(/\bGD&ĐT\b/gi, "Giáo dục và Đào tạo")
+    .replace(/\bHSSV\b/gi, "học sinh sinh viên")
+    .replace(/\bGDCT\b/gi, "Giáo dục chính trị")
+    .replace(/\bCA\b/g, "Công an")
+    .replace(/\bPTV\b/gi, "phát thanh viên")
+    .replace(/\bMC\b/gi, "người dẫn chương trình")
+    .replace(/01\/01\/2025/g, "ngày mùng một tháng một năm hai nghìn không trăm hai mươi lăm")
+    .replace(/01\/7\/2026/g, "ngày mùng một tháng bảy năm hai nghìn không trăm hai mươi sáu")
+    .replace(/28\/12\/2026/g, "ngày hai mươi tám tháng mười hai năm hai nghìn không trăm hai mươi sáu")
+    .replace(/115/g, "một một năm")
+    .replace(/113/g, "một một ba")
+    .replace(/111/g, "một một một")
+    .replace(/[—–]+/g, ", ")
+    .replace(/[·•]+/g, ", ")
+    .replace(/[“”"]/g, "")
+    .replace(/\.{2,}/g, ". ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Gentle 16-bit mono PCM WAV normalizer: prevents clipping distortion (dè/rè)
+// and ensures the broadcaster voice plays loud, crisp, and clean (to, rõ, trong).
+function normalizeWavBuffer(wavBuffer: Buffer): Buffer {
+  if (wavBuffer.length < 46) return wavBuffer;
+  if (wavBuffer.toString("ascii", 0, 4) !== "RIFF" || wavBuffer.toString("ascii", 8, 12) !== "WAVE") {
+    return wavBuffer;
+  }
+
+  let dataOffset = 44;
+  let dataSize = wavBuffer.length - 44;
+  let offset = 12;
+  while (offset + 8 <= wavBuffer.length) {
+    const chunkId = wavBuffer.toString("ascii", offset, offset + 4);
+    const chunkSize = wavBuffer.readUInt32LE(offset + 4);
+    if (chunkId === "data") {
+      dataOffset = offset + 8;
+      dataSize = Math.min(chunkSize, wavBuffer.length - dataOffset);
+      break;
+    }
+    offset += 8 + chunkSize;
+  }
+
+  if (dataSize < 4 || dataOffset + dataSize > wavBuffer.length) return wavBuffer;
+
+  const sampleCount = Math.floor(dataSize / 2);
+  let maxAbs = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const s = Math.abs(wavBuffer.readInt16LE(dataOffset + i * 2));
+    if (s > maxAbs) maxAbs = s;
+  }
+
+  if (maxAbs < 200) return wavBuffer;
+  const peakNorm = maxAbs / 32767;
+  // Target 0.89 peak: prevents clipping distortion AND keeps voice loud & clear
+  let gain = 1.0;
+  if (peakNorm > 0.94 || peakNorm < 0.72) {
+    gain = Math.min(2.4, 0.89 / peakNorm);
+  }
+  if (Math.abs(gain - 1.0) < 0.04) return wavBuffer;
+
+  const out = Buffer.from(wavBuffer);
+  for (let i = 0; i < sampleCount; i++) {
+    const pos = dataOffset + i * 2;
+    const rawSample = out.readInt16LE(pos);
+    const scaled = Math.max(-32767, Math.min(32767, Math.round(rawSample * gain)));
+    out.writeInt16LE(scaled, pos);
+  }
+  return out;
+}
+
+// Synthesize clear, authoritative middle-aged Hanoi male broadcaster voice via Gemini 3.8 TTS
 app.post("/api/tts", async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
@@ -346,78 +426,54 @@ app.post("/api/tts", async (req, res) => {
       return;
     }
 
-    const sanitizedLines = lines
+    const combinedText = lines
       .slice(0, 8)
-      .map((l: { speaker?: string; text?: string }) => ({
-        speaker: l.speaker === "MC_NAM" ? "MC_NAM" : "MC_NU",
-        text: String(l.text || "").trim().slice(0, 1200),
-      }))
-      .filter((l: { text: string }) => l.text.length > 0);
+      .map((l: { text?: string }) => sanitizeNarrationText(String(l.text || "")))
+      .filter((t: string) => t.length > 0)
+      .join(" ")
+      .slice(0, 2400);
 
-    if (sanitizedLines.length === 0) {
+    if (!combinedText) {
       res.status(400).json({ error: "Lời đọc trống." });
       return;
     }
 
-    const uniqueSpeakers = new Set(sanitizedLines.map((l) => l.speaker));
+    const broadcasterStyle =
+      "Middle-aged Vietnamese male national radio and television news anchor from Hanoi (around 42 to 50 years old, authentic standard Northern Hanoi accent). Studio broadcast quality: crystal-clear, loud, resonant, crisp, lively and punchy articulation (trong, to, rõ, giòn, nẩy, tròn vành rõ chữ), dignified yet warm and encouraging tone suitable for middle school students, clean natural pauses, absolutely zero raspiness, zero static, zero distortion.";
 
-    let interaction;
-    if (uniqueSpeakers.size > 1) {
-      interaction = await audioAi.interactions.create({
-        model: "gemini-3.8-flash-tts",
-        input: sanitizedLines.map((line) => ({
+    const requestPayload = {
+      model: "gemini-3.8-flash-tts",
+      input: [
+        {
           type: "text" as const,
-          text: `${line.speaker === "MC_NAM" ? "Minh" : "Lan"}: ${line.text}`,
+          text: combinedText,
           annotations: [
             {
               type: "speech_metadata" as const,
-              speaker: line.speaker === "MC_NAM" ? "Minh" : "Lan",
-              style:
-                line.speaker === "MC_NAM"
-                  ? "Warm, encouraging, clear Vietnamese middle-school male host voice, natural Northern Vietnamese pronunciation, energetic and positive"
-                  : "Bright, friendly, articulate Vietnamese middle-school female host voice, natural Northern Vietnamese pronunciation, clear and inspiring",
+              style: broadcasterStyle,
             },
           ],
-        })),
-        response_format: { type: "audio" },
-        generation_config: {
-          speech_config: {
-            speakers: [
-              { speaker: "Minh", voice: "Puck" },
-              { speaker: "Lan", voice: "Kore" },
-            ],
-          },
         },
-      });
-    } else {
-      const onlySpeaker = sanitizedLines[0].speaker;
-      const combined = sanitizedLines.map((l) => l.text).join(" ");
-      interaction = await audioAi.interactions.create({
-        model: "gemini-3.8-flash-lite-tts",
-        input: [
+      ],
+      response_format: { type: "audio" as const },
+      generation_config: {
+        speech_config: [
           {
-            type: "text" as const,
-            text: combined,
-            annotations: [
-              {
-                type: "speech_metadata" as const,
-                style:
-                  onlySpeaker === "MC_NAM"
-                    ? "Clear, warm, upbeat Vietnamese male student narrator, natural Northern accent"
-                    : "Clear, bright, friendly Vietnamese female student narrator, natural Northern accent",
-              },
-            ],
+            language: "vi-VN",
+            voice: "Charon",
           },
         ],
-        response_format: { type: "audio" },
-        generation_config: {
-          speech_config: [
-            {
-              language: "vi-VN",
-              voice: onlySpeaker === "MC_NAM" ? "Puck" : "Kore",
-            },
-          ],
-        },
+      },
+    };
+
+    let interaction;
+    try {
+      interaction = await audioAi.interactions.create(requestPayload);
+    } catch {
+      // Fallback to gemini-3.8-flash-lite-tts with the exact same Hanoi male broadcaster persona
+      interaction = await audioAi.interactions.create({
+        ...requestPayload,
+        model: "gemini-3.8-flash-lite-tts",
       });
     }
 
@@ -429,10 +485,11 @@ app.post("/api/tts", async (req, res) => {
       return;
     }
 
-    const wavBuffer = Buffer.from(audio.data, "base64");
+    const rawWav = Buffer.from(audio.data, "base64");
+    const cleanWav = normalizeWavBuffer(rawWav);
     res.setHeader("Content-Type", audio.mime_type || "audio/wav");
-    res.setHeader("Content-Length", wavBuffer.length);
-    res.send(wavBuffer);
+    res.setHeader("Content-Length", cleanWav.length);
+    res.send(cleanWav);
   } catch (err) {
     const info = sanitizeErrorMessage(err);
     console.error("[/api/tts] error:", err);

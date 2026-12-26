@@ -438,7 +438,7 @@ export function ClipPlayerView({
                 </label>
                 {voiceSource !== 'none' && (
                   <span className="text-emerald-700 font-semibold">
-                    Đang đọc: {voiceSource === 'gemini' ? 'Giọng AI 2 MC' : 'Giọng đọc thiết bị'}
+                    Đang đọc: {voiceSource === 'gemini' ? 'Nam phát thanh viên Hà Nội' : 'Giọng đọc thiết bị (chuẩn)'}
                   </span>
                 )}
               </div>
@@ -453,10 +453,10 @@ export function ClipPlayerView({
                   >
                     <Mic className="h-3.5 w-3.5" />
                     {isGeneratingVoice
-                      ? 'Đang tạo giọng AI...'
+                      ? 'Đang tạo giọng PTV...'
                       : audioEngine.hasCachedGeminiAudio(currentItem.segment.id)
-                      ? 'Nghe lại giọng AI'
-                      : 'Tạo giọng MC AI'}
+                      ? 'Nghe lại giọng PTV'
+                      : 'Tạo giọng PTV Hà Nội'}
                   </button>
                 )}
                 <button

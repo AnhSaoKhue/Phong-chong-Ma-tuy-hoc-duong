@@ -1,37 +1,78 @@
 import { SceneMood, ScriptLine } from '../types/clip';
 
 /**
- * Positive Web Audio instrumental soundtrack + subtle SFX engine.
- * Synthesizes gentle chords matching each scene mood so audio works immediately
- * without external broken MP3 dependencies, and automatically ducks to ~12%
- * during MC narration (matching CapCut script guidance).
+ * Clean broadcast audio engine:
+ * - Soft low-pass filtered sine-wave BGM so there is ZERO buzz/static/crackling
+ * - Prioritizes studio-grade Gemini TTS Hanoi middle-aged male broadcaster voice (Charon)
+ * - Clean browser Web Speech fallback strictly at pitch=1.0 (never pitch-shifted, eliminating distortion)
  */
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/Trường\s+THCS\s+Tân\s+Dĩnh/gi, 'Trường trung học cơ sở Tân Dĩnh')
+    .replace(/\bTHCS\b/gi, 'trung học cơ sở')
+    .replace(/\bTHPT\b/gi, 'trung học phổ thông')
+    .replace(/\bTP\.\s*/gi, 'thành phố ')
+    .replace(/\bUBND\b/gi, 'Ủy ban nhân dân')
+    .replace(/\bSGDĐT\b/gi, 'Sở Giáo dục và Đào tạo')
+    .replace(/\bGD&ĐT\b/gi, 'Giáo dục và Đào tạo')
+    .replace(/\bHSSV\b/gi, 'học sinh sinh viên')
+    .replace(/\bGDCT\b/gi, 'Giáo dục chính trị')
+    .replace(/\bCA\b/g, 'Công an')
+    .replace(/\bPTV\b/gi, 'phát thanh viên')
+    .replace(/\bMC\b/gi, 'người dẫn chương trình')
+    .replace(/01\/01\/2025/g, 'ngày mùng một tháng một năm hai nghìn không trăm hai mươi lăm')
+    .replace(/01\/7\/2026/g, 'ngày mùng một tháng bảy năm hai nghìn không trăm hai mươi sáu')
+    .replace(/28\/12\/2026/g, 'ngày hai mươi tám tháng mười hai năm hai nghìn không trăm hai mươi sáu')
+    .replace(/115/g, 'một một năm')
+    .replace(/113/g, 'một một ba')
+    .replace(/111/g, 'một một một')
+    .replace(/[—–]+/g, ', ')
+    .replace(/[·•]+/g, ', ')
+    .replace(/[“”"]/g, '')
+    .replace(/\.{2,}/g, '. ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 class BroadcastAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private bgmFilter: BiquadFilterNode | null = null;
   private bgmGain: GainNode | null = null;
   private intervalId: number | null = null;
   private stepIdx = 0;
   private currentMood: SceneMood = 'bright';
-  private baseVolume = 0.25;
+  private baseVolume = 0.22;
   private isPlaying = false;
   private isDucking = false;
   private activeSpeechAudio: HTMLAudioElement | null = null;
+  private speechSessionId = 0;
   private ttsCache = new Map<string, string>();
+  private ttsInFlight = new Map<string, Promise<string | null>>();
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.9;
+      this.masterGain.gain.value = 0.85;
       this.masterGain.connect(this.ctx.destination);
+
+      // Gentle low-pass filter removes harsh high frequencies so BGM never clashes or crackles with voice
+      this.bgmFilter = this.ctx.createBiquadFilter();
+      this.bgmFilter.type = 'lowpass';
+      this.bgmFilter.frequency.value = 1050;
+      this.bgmFilter.Q.value = 0.5;
+      this.bgmFilter.connect(this.masterGain);
 
       this.bgmGain = this.ctx.createGain();
       this.bgmGain.gain.value = this.baseVolume;
-      this.bgmGain.connect(this.masterGain);
+      this.bgmGain.connect(this.bgmFilter);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -43,17 +84,17 @@ class BroadcastAudioEngine {
     switch (mood) {
       case 'bright':
         return [
-          [261.63, 329.63, 392.0, 523.25], // C
-          [196.0, 246.94, 293.66, 392.0], // G
-          [220.0, 261.63, 329.63, 440.0], // Am
-          [174.61, 220.0, 261.63, 349.23], // F
+          [261.63, 329.63, 392.0], // C
+          [196.0, 246.94, 293.66], // G
+          [220.0, 261.63, 329.63], // Am
+          [174.61, 220.0, 261.63], // F
         ];
       case 'science':
         return [
-          [220.0, 261.63, 329.63, 392.0], // Am7
-          [174.61, 220.0, 261.63, 329.63], // Fmaj7
-          [261.63, 329.63, 392.0, 493.88], // Cmaj7
-          [196.0, 246.94, 293.66, 392.0], // G
+          [220.0, 261.63, 329.63], // Am
+          [174.61, 220.0, 261.63], // F
+          [261.63, 329.63, 392.0], // C
+          [196.0, 246.94, 293.66], // G
         ];
       case 'mystery':
       case 'alert':
@@ -81,16 +122,16 @@ class BroadcastAudioEngine {
       case 'finale':
       default:
         return [
-          [261.63, 329.63, 392.0, 523.25], // C
-          [174.61, 220.0, 261.63, 349.23], // F
-          [196.0, 246.94, 293.66, 392.0], // G
-          [261.63, 329.63, 392.0, 523.25], // C
+          [261.63, 329.63, 392.0], // C
+          [174.61, 220.0, 261.63], // F
+          [196.0, 246.94, 293.66], // G
+          [261.63, 329.63, 392.0], // C
         ];
     }
   }
 
   public setVolume(vol: number) {
-    this.baseVolume = Math.max(0, Math.min(1, vol));
+    this.baseVolume = Math.max(0, Math.min(0.6, vol));
     this.applyBgmGain();
   }
 
@@ -101,8 +142,9 @@ class BroadcastAudioEngine {
 
   private applyBgmGain() {
     if (!this.ctx || !this.bgmGain) return;
-    const target = this.isPlaying ? (this.isDucking ? this.baseVolume * 0.25 : this.baseVolume) : 0;
-    this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+    // Duck cleanly down to 12% so the Hanoi broadcaster voice stands out loud, crisp, and clear
+    const target = this.isPlaying ? (this.isDucking ? this.baseVolume * 0.12 : this.baseVolume * 0.7) : 0;
+    this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.22);
   }
 
   public startBgm(mood: SceneMood) {
@@ -121,39 +163,39 @@ class BroadcastAudioEngine {
       const beatInBar = this.stepIdx % 4;
 
       if (beatInBar === 0) {
-        // Warm soft pad chord
+        // Pure sine pad chords — warm, clean, zero harmonic buzz
         chord.forEach((freq) => {
           if (!this.ctx || !this.bgmGain) return;
           const osc = this.ctx.createOscillator();
           const env = this.ctx.createGain();
-          osc.type = this.currentMood === 'mystery' || this.currentMood === 'alert' ? 'triangle' : 'sine';
+          osc.type = 'sine';
           osc.frequency.setValueAtTime(freq, now);
-          env.gain.setValueAtTime(0.001, now);
-          env.gain.exponentialRampToValueAtTime(0.09, now + 0.35);
-          env.gain.exponentialRampToValueAtTime(0.001, now + 2.3);
+          env.gain.setValueAtTime(0.0001, now);
+          env.gain.exponentialRampToValueAtTime(0.065, now + 0.45);
+          env.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
           osc.connect(env);
           env.connect(this.bgmGain);
           osc.start(now);
-          osc.stop(now + 2.35);
+          osc.stop(now + 2.45);
         });
       }
 
-      // Gentle pluck melody note on each beat
+      // Soft sine chime note on beat
       const noteFreq = chord[beatInBar % chord.length] * 2;
       const pluck = this.ctx.createOscillator();
       const pEnv = this.ctx.createGain();
-      pluck.type = 'triangle';
+      pluck.type = 'sine';
       pluck.frequency.setValueAtTime(noteFreq, now);
-      pEnv.gain.setValueAtTime(0.001, now);
-      pEnv.gain.exponentialRampToValueAtTime(0.075, now + 0.03);
-      pEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+      pEnv.gain.setValueAtTime(0.0001, now);
+      pEnv.gain.exponentialRampToValueAtTime(0.045, now + 0.06);
+      pEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
       pluck.connect(pEnv);
       pEnv.connect(this.bgmGain);
       pluck.start(now);
-      pluck.stop(now + 0.48);
+      pluck.stop(now + 0.54);
 
       this.stepIdx = (this.stepIdx + 1) % 16;
-    }, 620);
+    }, 660);
   }
 
   public setMood(mood: SceneMood) {
@@ -174,39 +216,42 @@ class BroadcastAudioEngine {
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
 
-    const tone = (freq: number, offset: number, dur: number, vol = 0.14, type: OscillatorType = 'sine') => {
+    const tone = (freq: number, offset: number, dur: number, vol = 0.09) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = type;
+      osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + offset);
-      gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(vol, now + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(vol, now + offset + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
       osc.connect(gain);
       gain.connect(this.masterGain!);
       osc.start(now + offset);
-      osc.stop(now + offset + dur + 0.02);
+      osc.stop(now + offset + dur + 0.03);
     };
 
     if (kind === 'title') {
-      tone(523.25, 0, 0.45, 0.12);
-      tone(659.25, 0.11, 0.5, 0.11);
-      tone(783.99, 0.22, 0.65, 0.1);
+      tone(523.25, 0, 0.4, 0.09);
+      tone(659.25, 0.12, 0.45, 0.085);
+      tone(783.99, 0.24, 0.58, 0.08);
     } else if (kind === 'tick') {
-      tone(880, 0, 0.08, 0.08, 'triangle');
+      tone(880, 0, 0.07, 0.055);
     } else if (kind === 'success') {
-      tone(523.25, 0, 0.35, 0.12);
-      tone(659.25, 0.08, 0.35, 0.12);
-      tone(783.99, 0.16, 0.45, 0.12);
-      tone(1046.5, 0.24, 0.65, 0.11);
+      tone(523.25, 0, 0.3, 0.09);
+      tone(659.25, 0.09, 0.3, 0.085);
+      tone(783.99, 0.18, 0.4, 0.085);
+      tone(1046.5, 0.27, 0.55, 0.08);
     } else if (kind === 'alert') {
-      tone(440, 0, 0.16, 0.1, 'triangle');
-      tone(392, 0.18, 0.22, 0.1, 'triangle');
+      tone(440, 0, 0.15, 0.07);
+      tone(392, 0.17, 0.2, 0.07);
     }
   }
 
   public stopSpeech() {
+    this.speechSessionId += 1;
     if (this.activeSpeechAudio) {
+      this.activeSpeechAudio.onended = null;
+      this.activeSpeechAudio.onerror = null;
       this.activeSpeechAudio.pause();
       this.activeSpeechAudio.currentTime = 0;
       this.activeSpeechAudio = null;
@@ -225,28 +270,41 @@ class BroadcastAudioEngine {
     if (this.ttsCache.has(segmentId)) {
       return this.ttsCache.get(segmentId)!;
     }
+    if (this.ttsInFlight.has(segmentId)) {
+      return this.ttsInFlight.get(segmentId)!;
+    }
+
     const speakable = lines.filter((l) => l.text.trim().length > 0 && l.speaker !== 'SFX');
     if (speakable.length === 0) return null;
 
-    const resp = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lines: speakable.map((l) => ({
-          speaker: l.speaker === 'MC_NAM' ? 'MC_NAM' : 'MC_NU',
-          text: l.text,
-        })),
-      }),
-    });
+    const promise = (async () => {
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lines: speakable.map((l) => ({
+            speaker: 'MC_NAM',
+            text: cleanTextForSpeech(l.text),
+          })),
+        }),
+      });
 
-    if (!resp.ok) {
-      const errJson = await resp.json().catch(() => ({}));
-      throw new Error(errJson.error || `Không tạo được giọng đọc AI (${resp.status})`);
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error || `Không tạo được giọng phát thanh viên (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      this.ttsCache.set(segmentId, url);
+      return url;
+    })();
+
+    this.ttsInFlight.set(segmentId, promise);
+    try {
+      return await promise;
+    } finally {
+      this.ttsInFlight.delete(segmentId);
     }
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    this.ttsCache.set(segmentId, url);
-    return url;
   }
 
   public async playNarration(
@@ -256,26 +314,33 @@ class BroadcastAudioEngine {
     onEnd?: () => void
   ): Promise<'gemini' | 'browser' | 'none'> {
     this.stopSpeech();
+    const mySession = this.speechSessionId;
+
     const speakable = lines.filter((l) => l.text.trim().length > 0 && l.speaker !== 'SFX');
     if (speakable.length === 0) {
       onEnd?.();
       return 'none';
     }
 
-    // Try cached Gemini WAV first (or fetch if mode === 'gemini')
-    if (this.ttsCache.has(segmentId) || mode === 'gemini') {
+    // Prioritize studio-grade Hanoi middle-aged male broadcaster voice (Gemini TTS Charon)
+    if (mode === 'auto' || mode === 'gemini') {
       try {
         const url = await this.fetchGeminiTts(segmentId, speakable);
+        if (mySession !== this.speechSessionId) return 'none';
         if (url) {
           this.setDucking(true);
           const audio = new Audio(url);
+          audio.preload = 'auto';
+          audio.volume = 1.0;
           this.activeSpeechAudio = audio;
           audio.onended = () => {
+            if (mySession !== this.speechSessionId) return;
             this.setDucking(false);
             this.activeSpeechAudio = null;
             onEnd?.();
           };
           audio.onerror = () => {
+            if (mySession !== this.speechSessionId) return;
             this.setDucking(false);
             this.activeSpeechAudio = null;
             onEnd?.();
@@ -284,47 +349,46 @@ class BroadcastAudioEngine {
           return 'gemini';
         }
       } catch {
-        // Fallback gracefully to browser Vietnamese SpeechSynthesis in auto mode
+        if (mySession !== this.speechSessionId) return 'none';
         if (mode === 'gemini') {
           this.setDucking(false);
-          throw new Error('Chưa thể phát giọng đọc AI cho phân đoạn này.');
+          throw new Error('Chưa thể phát giọng phát thanh viên AI cho phân đoạn này.');
         }
       }
     }
 
-    // Browser Web Speech API Vietnamese fallback (instant, zero latency)
+    // Clean browser Web Speech fallback: STRICTLY pitch=1.0 (no distortion/static/crackling!)
+    if (mySession !== this.speechSessionId) return 'none';
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       this.setDucking(true);
       const voices = window.speechSynthesis.getVoices();
       const viVoices = voices.filter((v) => /vi|vietnam/i.test(v.lang) || /vietnam/i.test(v.name));
+      // Prefer cleanest Northern Vietnamese male voice available on the system
+      const bestMaleVoice =
+        viVoices.find((v) => /namminh|nam minh|an\b|minh|male|man|bac|hanoi/i.test(v.name)) ||
+        viVoices.find((v) => !/hoaimy|hoai my|female|linh|nu|nữ/i.test(v.name)) ||
+        viVoices[0];
 
-      const queue = [...speakable];
-      const speakNext = () => {
-        const current = queue.shift();
-        if (!current) {
-          this.setDucking(false);
-          onEnd?.();
-          return;
-        }
-        const utter = new SpeechSynthesisUtterance(current.text);
-        utter.lang = 'vi-VN';
-        utter.rate = 1.0;
-        utter.pitch = current.speaker === 'MC_NAM' ? 0.92 : 1.08;
-        if (viVoices.length > 0) {
-          const picked =
-            current.speaker === 'MC_NAM'
-              ? viVoices.find((v) => /nam|male|an|minh/i.test(v.name)) || viVoices[0]
-              : viVoices.find((v) => /nu|nữ|female|hoaimy|linh/i.test(v.name)) || viVoices[0];
-          utter.voice = picked;
-        }
-        utter.onend = () => speakNext();
-        utter.onerror = () => {
-          this.setDucking(false);
-          onEnd?.();
-        };
-        window.speechSynthesis.speak(utter);
+      const fullText = speakable.map((l) => cleanTextForSpeech(l.text)).join(' ');
+      const utter = new SpeechSynthesisUtterance(fullText);
+      utter.lang = 'vi-VN';
+      utter.rate = 0.96;
+      utter.pitch = 1.0; // MUST stay 1.0 to avoid raspy/crackling phase artifacts
+      utter.volume = 1.0;
+      if (bestMaleVoice) {
+        utter.voice = bestMaleVoice;
+      }
+      utter.onend = () => {
+        if (mySession !== this.speechSessionId) return;
+        this.setDucking(false);
+        onEnd?.();
       };
-      speakNext();
+      utter.onerror = () => {
+        if (mySession !== this.speechSessionId) return;
+        this.setDucking(false);
+        onEnd?.();
+      };
+      window.speechSynthesis.speak(utter);
       return 'browser';
     }
 
