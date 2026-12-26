@@ -9,6 +9,7 @@ import { ClipPlayerView } from './components/ClipPlayerView';
 import { AiVideoStudioView } from './components/AiVideoStudioView';
 import { QuizView } from './components/QuizView';
 import { MemoryAndDocsView } from './components/MemoryAndDocsView';
+import { audioEngine } from './utils/audioEngine';
 
 type AppTab = 'player' | 'video-studio' | 'quiz' | 'docs';
 
@@ -111,6 +112,7 @@ export default function App() {
   };
 
   const handlePlayAll = () => {
+    audioEngine.unlock();
     setActiveTab('player');
     setAutoPlaySignal((n) => n + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -230,6 +232,20 @@ export default function App() {
             <span className="font-semibold text-[#0B57D0]">
               Hiểu đúng — Nói không — Báo ngay · Tổng đài 111 · 113 · 115
             </span>
+            <a
+              href="/kich-ban-clip-thcs-tan-dinh.pdf"
+              download="kich-ban-clip-thcs-tan-dinh.pdf"
+              className="font-semibold text-slate-600 hover:text-[#0B57D0] underline underline-offset-2 whitespace-nowrap shrink-0"
+            >
+              Kịch bản (.PDF)
+            </a>
+            <a
+              href="/kich-ban-clip-thcs-tan-dinh.docx"
+              download="kich-ban-clip-thcs-tan-dinh.docx"
+              className="font-semibold text-slate-600 hover:text-[#0B57D0] underline underline-offset-2 whitespace-nowrap shrink-0"
+            >
+              Kịch bản (.DOCX)
+            </a>
             <a
               href="/thcs-tan-dinh-source-full.zip"
               download="thcs-tan-dinh-source-full.zip"

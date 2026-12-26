@@ -35,9 +35,9 @@ function sanitizeNarrationText(raw: string): string {
     .replace(/\bCA\b/g, "Công an")
     .replace(/\bPTV\b/gi, "phát thanh viên")
     .replace(/\bMC\b/gi, "người dẫn chương trình")
-    .replace(/01\/01\/2025/g, "ngày mùng một tháng một năm hai nghìn không trăm hai mươi lăm")
-    .replace(/01\/7\/2026/g, "ngày mùng một tháng bảy năm hai nghìn không trăm hai mươi sáu")
-    .replace(/28\/12\/2026/g, "ngày hai mươi tám tháng mười hai năm hai nghìn không trăm hai mươi sáu")
+    .replace(/(?:ngày\s+)?01\/01\/2025/gi, "ngày mùng một tháng một năm hai nghìn không trăm hai mươi lăm")
+    .replace(/(?:ngày\s+)?01\/7\/2026/gi, "ngày mùng một tháng bảy năm hai nghìn không trăm hai mươi sáu")
+    .replace(/(?:ngày\s+)?28\/12\/2026/gi, "ngày hai mươi tám tháng mười hai năm hai nghìn không trăm hai mươi sáu")
     .replace(/115/g, "một một năm")
     .replace(/113/g, "một một ba")
     .replace(/111/g, "một một một")
@@ -57,40 +57,58 @@ function normalizeWavBuffer(wavBuffer: Buffer): Buffer {
 
   let dataOffset = 44;
   let dataSize = wavBuffer.length - 44;
+  let sampleRate = 24000;
   let offset = 12;
   while (offset + 8 <= wavBuffer.length) {
     const chunkId = wavBuffer.toString("ascii", offset, offset + 4);
     const chunkSize = wavBuffer.readUInt32LE(offset + 4);
-    if (chunkId === "data") {
+    if (chunkId === "fmt " && chunkSize >= 12 && offset + 16 <= wavBuffer.length) {
+      sampleRate = wavBuffer.readUInt32LE(offset + 12) || 24000;
+    } else if (chunkId === "data") {
       dataOffset = offset + 8;
       dataSize = Math.min(chunkSize, wavBuffer.length - dataOffset);
       break;
     }
-    offset += 8 + chunkSize;
+    offset += 8 + chunkSize + (chunkSize & 1);
   }
 
   if (dataSize < 4 || dataOffset + dataSize > wavBuffer.length) return wavBuffer;
 
   const sampleCount = Math.floor(dataSize / 2);
+  let sum = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    sum += wavBuffer.readInt16LE(dataOffset + i * 2);
+  }
+  const dcOffset = sum / sampleCount;
+
   let maxAbs = 0;
   for (let i = 0; i < sampleCount; i++) {
-    const s = Math.abs(wavBuffer.readInt16LE(dataOffset + i * 2));
-    if (s > maxAbs) maxAbs = s;
+    const centered = Math.abs(wavBuffer.readInt16LE(dataOffset + i * 2) - dcOffset);
+    if (centered > maxAbs) maxAbs = centered;
   }
 
   if (maxAbs < 200) return wavBuffer;
   const peakNorm = maxAbs / 32767;
   let gain = 1.0;
-  if (peakNorm > 0.94 || peakNorm < 0.72) {
-    gain = Math.min(2.4, 0.89 / peakNorm);
+  if (peakNorm > 0.90) {
+    gain = 0.86 / peakNorm;
+  } else if (peakNorm < 0.55) {
+    gain = Math.min(1.35, 0.80 / peakNorm);
   }
-  if (Math.abs(gain - 1.0) < 0.04) return wavBuffer;
+
+  const fadeInSamples = Math.min(sampleCount >> 2, Math.floor(sampleRate * 0.006));
+  const fadeOutSamples = Math.min(sampleCount >> 2, Math.floor(sampleRate * 0.008));
 
   const out = Buffer.from(wavBuffer);
   for (let i = 0; i < sampleCount; i++) {
     const pos = dataOffset + i * 2;
-    const rawSample = out.readInt16LE(pos);
-    const scaled = Math.max(-32767, Math.min(32767, Math.round(rawSample * gain)));
+    let val = (out.readInt16LE(pos) - dcOffset) * gain;
+    if (i < fadeInSamples) {
+      val *= i / Math.max(1, fadeInSamples);
+    } else if (i >= sampleCount - fadeOutSamples) {
+      val *= (sampleCount - 1 - i) / Math.max(1, fadeOutSamples);
+    }
+    const scaled = Math.max(-32767, Math.min(32767, Math.round(val)));
     out.writeInt16LE(scaled, pos);
   }
   return out;
@@ -143,10 +161,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     }
 
     const broadcasterStyle =
-      "Middle-aged Vietnamese male national radio and television news anchor from Hanoi (around 42 to 50 years old, authentic standard Northern Hanoi accent). Studio broadcast quality: crystal-clear, loud, resonant, crisp, lively and punchy articulation (trong, to, rõ, giòn, nẩy, tròn vành rõ chữ), dignified yet warm and encouraging tone suitable for middle school students, clean natural pauses, absolutely zero raspiness, zero static, zero distortion.";
+      "Middle-aged Vietnamese male national radio and television news anchor from Hanoi (age 40 to 48, authentic standard Northern Hanoi accent). Crisp condenser studio broadcast tone: crystal-clear, loud, resonant, bright, lively and punchy articulation (trong, to, rõ, giòn, nẩy, tròn vành rõ chữ). Warm, confident, dignified delivery suitable for middle school students with crisp natural pauses. Zero vocal fry, zero huskiness, zero raspiness, zero breathiness, zero sibilance hiss, zero static, zero distortion.";
 
     const requestPayload = {
-      model: "gemini-3.8-flash-tts",
+      model: "gemini-3.8-flash-lite-tts",
       input: [
         {
           type: "text" as const,
@@ -164,7 +182,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         speech_config: [
           {
             language: "vi-VN",
-            voice: "Charon",
+            voice: "Fenrir",
           },
         ],
       },
@@ -173,10 +191,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     let interaction;
     try {
       interaction = await audioAi.interactions.create(requestPayload);
-    } catch {
+    } catch (firstErr) {
+      const firstRaw = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (/RESOURCE_EXHAUSTED|429|quota|API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(firstRaw)) {
+        throw firstErr;
+      }
       interaction = await audioAi.interactions.create({
         ...requestPayload,
-        model: "gemini-3.8-flash-lite-tts",
+        model: "gemini-3.8-flash-tts",
       });
     }
 
@@ -194,7 +216,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return res.status(200).send(cleanWav);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error("[vercel /api/tts] error:", err);
-    return res.status(500).json({ error: message.slice(0, 400) });
+    const status = /RESOURCE_EXHAUSTED|429|quota/i.test(message)
+      ? 429
+      : /API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(message)
+      ? 403
+      : 500;
+    console.error("[vercel /api/tts] error:", status, message.slice(0, 220));
+    return res.status(status).json({
+      code: status === 429 ? "RESOURCE_EXHAUSTED" : status === 403 ? "API_KEY_INVALID" : undefined,
+      error:
+        status === 429
+          ? "Khóa API giọng đọc AI tạm thời hết hạn mức (429). Ứng dụng sẽ tự động chuyển sang giọng đọc Tiếng Việt của trình duyệt."
+          : message.slice(0, 400),
+    });
   }
 }

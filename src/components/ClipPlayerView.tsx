@@ -213,6 +213,7 @@ export function ClipPlayerView({
   );
 
   const togglePlay = () => {
+    audioEngine.unlock();
     if (!isPlaying && safeIdx === timeline.length - 1 && elapsedInSegment >= currentItem.scaledDurationSec - 0.5) {
       jumpToSegment(0);
     }
@@ -241,10 +242,14 @@ export function ClipPlayerView({
 
   const handleGenerateGeminiVoice = async () => {
     if (!currentItem || currentItem.segment.lines.length === 0) return;
+    audioEngine.unlock();
     setIsGeneratingVoice(true);
     setVoiceError(null);
     try {
-      await audioEngine.fetchGeminiTts(currentItem.segment.id, currentItem.segment.lines);
+      await audioEngine.fetchGeminiTts(currentItem.segment.id, currentItem.segment.lines, {
+        allowCooldownBypass: true,
+        timeoutMs: 12000,
+      });
       const src = await audioEngine.playNarration(
         currentItem.segment.id,
         currentItem.segment.lines,
@@ -252,7 +257,13 @@ export function ClipPlayerView({
       );
       setVoiceSource(src);
     } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : 'Không thể tạo giọng đọc AI.');
+      const msg = err instanceof Error ? err.message : 'Không thể tạo giọng đọc AI.';
+      setVoiceError(msg);
+      // Immediately play clean built-in Vietnamese narration so the user always hears audio
+      const fallbackSrc = await audioEngine
+        .playNarration(currentItem.segment.id, currentItem.segment.lines, 'browser')
+        .catch(() => 'none' as const);
+      setVoiceSource(fallbackSrc);
     } finally {
       setIsGeneratingVoice(false);
     }
